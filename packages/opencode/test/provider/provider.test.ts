@@ -359,7 +359,7 @@ test.each([undefined, false, 120_000])("OpenAI OAuth respects chunkTimeout %s", 
   }
 })
 
-test.each(["api", "oauth"] as const)("OpenAI %s models share the Sol 5.6 compaction budget", async (type) => {
+test.each(["api", "oauth"] as const)("OpenAI %s uses per-model limits for compaction", async (type) => {
   const auth = await Auth.get("openai")
   await Auth.set(
     "openai",
@@ -368,39 +368,29 @@ test.each(["api", "oauth"] as const)("OpenAI %s models share the Sol 5.6 compact
       : { type: "oauth", access: "test-access", refresh: "test-refresh", expires: Date.now() + 3_600_000 },
   )
   try {
+    const limit = { context: 96_000, output: 8_000 }
     await using tmp = await tmpdir({
-      config: {
-        provider: {
-          anthropic: {
-            models: { "test-model": { limit: { context: 200_000, output: 8_000 } } },
-          },
-        },
-      },
+      config: { provider: { openai: { models: { "gpt-5.1-codex": { limit } } } } },
     })
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const providers = await Provider.list()
-        const models = Object.values(providers[ProviderID.openai].models)
-        expect(models.length).toBeGreaterThan(0)
-        for (const model of models) {
-          expect(model.limit).toEqual({ context: 372_000, input: 244_000, output: 128_000 })
-        }
+        const models = (await Provider.list())[ProviderID.openai].models
+        const model = models["gpt-6.2-astra"]
+        expect(model.limit).toEqual({ context: 1_050_000, input: 922_000, output: 128_000 })
+        expect(models["gpt-5.2-codex"].limit).toEqual({ context: 400_000, input: 272_000, output: 128_000 })
+        expect(models["gpt-5.1-codex"].limit).toMatchObject(limit)
         if (type === "oauth") {
-          expect(providers[ProviderID.openai].models["gpt-6-astra-ultrafast"]).toBeDefined()
-          expect(providers[ProviderID.openai].models["gpt-6.1-terra-fast"]).toBeDefined()
+          expect(models["gpt-6.2-astra-fast"].limit).toEqual(model.limit)
+          expect(models["gpt-6.2-astra-ultrafast"].limit).toEqual(model.limit)
         }
-        expect(providers[ProviderID.anthropic].models["test-model"].limit).toEqual({
-          context: 200_000,
-          output: 8_000,
-        })
-        for (const count of [223_999, 224_000]) {
+        for (const count of [901_999, 902_000]) {
           expect(
             await SessionCompaction.isOverflow({
-              model: models[0],
+              model,
               tokens: { total: count, input: count, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
             }),
-          ).toBe(count >= 224_000)
+          ).toBe(count >= 902_000)
         }
       },
     })
