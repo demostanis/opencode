@@ -11,6 +11,7 @@ import { Instance } from "../project/instance"
 import { assertExternalDirectory } from "./external-directory"
 import { InstructionPrompt } from "../session/instruction"
 import { Filesystem } from "../util/filesystem"
+import { imageError, supported } from "../util/image"
 
 const DEFAULT_READ_LIMIT = 2000
 const MAX_LINE_LENGTH = 2000
@@ -122,6 +123,9 @@ export const ReadTool = Tool.define("read", {
     const isImage = mime.startsWith("image/") && mime !== "image/svg+xml" && mime !== "image/vnd.fastbidsheet" && mime != "image/x-portable-pixmap"
     const isPdf = mime === "application/pdf"
     if (isImage || isPdf) {
+      const bytes = Buffer.from(await Filesystem.readBytes(filepath))
+      const error = supported(mime) && await imageError(mime, bytes)
+      if (error) throw new Error(`Cannot attach ${filepath}: ${error} Retry after the file is fully written.`)
       const msg = `${isImage ? "Image" : "PDF"} read successfully`
       return {
         title,
@@ -135,7 +139,7 @@ export const ReadTool = Tool.define("read", {
           {
             type: "file",
             mime,
-            url: `data:${mime};base64,${Buffer.from(await Filesystem.readBytes(filepath)).toString("base64")}`,
+            url: `data:${mime};base64,${bytes.toString("base64")}`,
           },
         ],
       }

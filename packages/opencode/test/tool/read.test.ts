@@ -397,6 +397,20 @@ describe("tool.read truncation", () => {
     })
   })
 
+  test("rejects a partially written screenshot before attaching it", async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "partial.png")
+    const bytes = await Bun.file(path.join(FIXTURES_DIR, "large-image.png")).bytes()
+    await Bun.write(file, bytes.subarray(0, bytes.length >>> 1))
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const read = await ReadTool.init()
+        await expect(read.execute({ filePath: file }, ctx)).rejects.toThrow("Incomplete PNG")
+      },
+    })
+  })
+
   test("large image files are properly attached without error", async () => {
     await Instance.provide({
       directory: FIXTURES_DIR,

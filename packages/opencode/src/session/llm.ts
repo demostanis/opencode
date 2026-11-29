@@ -25,6 +25,7 @@ import { PermissionNext } from "@/permission"
 import { Auth } from "@/auth"
 import { ResponsesTools } from "./responses-tools"
 import { nativeReplay } from "./native-replay"
+import { imageInput } from "./image-input"
 
 export namespace LLM {
   const log = Log.create({ service: "llm" })
@@ -256,7 +257,9 @@ export namespace LLM {
             content: x,
           }),
         ),
-        ...input.messages,
+        ...(input.model.api.npm === "@ai-sdk/openai" || input.model.api.npm === "@ai-sdk/azure" || provider.id === "openai"
+          ? await imageInput(input.messages)
+          : input.messages),
       ],
       model: wrapLanguageModel({
         model: language,
