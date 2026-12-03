@@ -139,6 +139,21 @@ Export current conversation to Markdown and open in your default editor. Uses th
 
 ---
 
+### goal
+
+Use `/goal <objective>` to start working toward an objective or replace the current one. Each session stores its own goal.
+
+- `/goal` shows the objective and its status.
+- `/goal pause` stops work without removing the goal.
+- `/goal resume` continues work on a paused goal.
+- `/goal clear` removes the goal from this session.
+
+A separate reviewer reads the session transcript without using tools. Its verdict determines whether OpenCode reports completion with supporting evidence, continues working, or pauses because work is blocked or progress has stalled.
+
+There is no fixed limit on goal steps or review rounds. Errors and interrupts also pause the goal.
+
+---
+
 ### help
 
 Show the help dialog.

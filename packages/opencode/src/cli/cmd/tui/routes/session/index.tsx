@@ -1453,6 +1453,15 @@ function UserMessage(props: {
           borderColor={theme.borderActive}
         />
       </Show>
+      <Show
+        when={props.parts.some(
+          (part) => part.type === "text" && part.synthetic && part.metadata?.goal === "continuation",
+        )}
+      >
+        <box paddingLeft={3} marginTop={1} marginBottom={1}>
+          <text fg={theme.textMuted}>Reviewer found the goal incomplete. Pursuing it again...</text>
+        </box>
+      </Show>
     </>
   )
 }
@@ -1487,6 +1496,12 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
   const kv = useKV()
   const ctx = use()
   const messages = createMemo(() => sync.data.message[props.message.sessionID] ?? [])
+  const goal = createMemo(() => {
+    if (!props.last) return
+    const status = sync.data.session_status[props.message.sessionID]
+    if (status?.type !== "busy" && status?.type !== "retry") return
+    return status.goal
+  })
 
   const thinkingPhrases = [
     "Installing demolinux",
@@ -1616,8 +1631,13 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
       </Show>
       <Switch>
         <Match when={props.last || final() || props.message.error?.name === "MessageAbortedError"}>
-          <box paddingLeft={3}>
-            <text marginTop={1}>
+          <box paddingLeft={3} marginTop={1}>
+            <Show when={goal() === "reviewing"}>
+              <text fg={theme.textMuted} marginBottom={1}>
+                Reviewing goal...
+              </text>
+            </Show>
+            <text>
               <span
                 style={{
                   fg:

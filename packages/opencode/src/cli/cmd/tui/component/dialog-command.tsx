@@ -18,6 +18,7 @@ const ctx = createContext<Context>()
 export type Slash = {
   name: string
   aliases?: string[]
+  complete?: () => void
 }
 
 export type CommandOption = DialogSelectOption<string> & {
@@ -99,7 +100,7 @@ function init() {
           display: "/" + slash.name,
           description: option.description ?? option.title,
           aliases: slash.aliases?.map((alias) => "/" + alias),
-          onSelect: () => result.trigger(option.value),
+          onSelect: slash.complete ?? (() => result.trigger(option.value)),
         }
       })
     },

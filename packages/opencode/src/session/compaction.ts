@@ -9,6 +9,7 @@ import z from "zod"
 import { Token } from "../util/token"
 import { Log } from "../util/log"
 import { SessionProcessor } from "./processor"
+import type { SessionStatus } from "./status"
 import { fn } from "@/util/fn"
 import { Agent } from "@/agent/agent"
 import { Plugin } from "@/plugin"
@@ -111,6 +112,7 @@ export namespace SessionCompaction {
     abort: AbortSignal
     auto: boolean
     overflow?: boolean
+    goal?: SessionStatus.WorkerPhase
   }) {
     const parent = input.messages.findLast((msg) => msg.info.id === input.parentID)
     if (!parent || parent.info.role !== "user" || !parent.parts.some((part) => part.type === "compaction")) {
@@ -173,6 +175,7 @@ export namespace SessionCompaction {
       sessionID: input.sessionID,
       model,
       abort: input.abort,
+      goal: input.goal,
     })
     // Allow plugins to inject context or replace compaction prompt
     const compacting = await Plugin.trigger(
@@ -233,6 +236,7 @@ When constructing the summary, try to stick to this template:
       model,
     })
 
+    if (input.abort.aborted) return { status: "stop" } as const
     if (result === "compact") {
       processor.message.error = new MessageV2.ContextOverflowError({
         message: replay
@@ -241,9 +245,10 @@ When constructing the summary, try to stick to this template:
       }).toObject()
       processor.message.finish = "error"
       await Session.updateMessage(processor.message)
-      return "stop"
+      return { status: "stop" } as const
     }
 
+    let continuation: MessageID | undefined
     if (result === "continue" && input.auto) {
       if (replay) {
         const original = replay.info as MessageV2.User
@@ -273,6 +278,7 @@ When constructing the summary, try to stick to this template:
             sessionID: input.sessionID,
           })
         }
+        continuation = replayMsg.id
       } else {
         const continueMsg = await Session.updateMessage({
           id: MessageID.ascending(),
@@ -300,11 +306,12 @@ When constructing the summary, try to stick to this template:
             end: Date.now(),
           },
         })
+        continuation = continueMsg.id
       }
     }
-    if (processor.message.error) return "stop"
+    if (processor.message.error) return { status: "stop" } as const
     Bus.publish(Event.Compacted, { sessionID: input.sessionID })
-    return "continue"
+    return { status: "continue", continuation } as const
   }
 
   export const create = fn(
@@ -339,6 +346,7 @@ When constructing the summary, try to stick to this template:
         auto: input.auto,
         overflow: input.overflow,
       })
+      return msg.id
     },
   )
 }

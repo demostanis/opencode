@@ -705,9 +705,11 @@ export type SessionStatus =
       attempt: number
       message: string
       next: number
+      goal?: "running" | "pursuing"
     }
   | {
       type: "busy"
+      goal?: "running" | "pursuing" | "reviewing"
     }
 
 export type EventSessionStatus = {
@@ -3444,6 +3446,112 @@ export type SessionForkResponses = {
 }
 
 export type SessionForkResponse = SessionForkResponses[keyof SessionForkResponses]
+
+export type SessionClearGoalData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/goal"
+}
+
+export type SessionClearGoalErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type SessionClearGoalError = SessionClearGoalErrors[keyof SessionClearGoalErrors]
+
+export type SessionClearGoalResponses = {
+  /**
+   * Whether a goal was cleared
+   */
+  200: boolean
+}
+
+export type SessionClearGoalResponse = SessionClearGoalResponses[keyof SessionClearGoalResponses]
+
+export type SessionGoalData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/goal"
+}
+
+export type SessionGoalErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type SessionGoalError = SessionGoalErrors[keyof SessionGoalErrors]
+
+export type SessionGoalResponses = {
+  /**
+   * Current goal, or null if none is set
+   */
+  200: {
+    objective: string
+    status: "active" | "paused" | "complete"
+    revision: string
+  } | null
+}
+
+export type SessionGoalResponse = SessionGoalResponses[keyof SessionGoalResponses]
+
+export type SessionPauseGoalData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/goal/pause"
+}
+
+export type SessionPauseGoalErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type SessionPauseGoalError = SessionPauseGoalErrors[keyof SessionPauseGoalErrors]
+
+export type SessionPauseGoalResponses = {
+  /**
+   * Whether the active goal was paused
+   */
+  200: boolean
+}
+
+export type SessionPauseGoalResponse = SessionPauseGoalResponses[keyof SessionPauseGoalResponses]
 
 export type SessionAbortData = {
   body?: never

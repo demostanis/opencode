@@ -7,6 +7,9 @@ import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
 import { Log } from "../util/log"
 import { SessionRevert } from "./revert"
+import { SessionGoal } from "./goal"
+import { review } from "./goal-review"
+import { GoalTable, MessageTable, PartTable } from "./session.sql"
 import { Session } from "."
 import { Agent } from "../agent/agent"
 import { Provider } from "../provider/provider"
@@ -29,7 +32,7 @@ import { MCP } from "../mcp"
 import { LSP } from "../lsp"
 import { ReadTool } from "../tool/read"
 import { FileTime } from "../file/time"
-import { NotFoundError } from "@/storage/db"
+import { Database, desc, eq, NotFoundError } from "@/storage/db"
 import { Flag } from "../flag/flag"
 import { ulid } from "ulid"
 import { spawn } from "child_process"
@@ -99,6 +102,8 @@ export namespace SessionPrompt {
         string,
         {
           abort: AbortController
+          goal?: SessionGoal.Info & { parent: MessageID; phase: SessionStatus.WorkerPhase }
+          pending?: Set<Promise<void>>
           claimed: Set<MessageID>
           callbacks: {
             resolve(input: MessageV2.WithParts): void
@@ -190,10 +195,21 @@ export namespace SessionPrompt {
   export type PromptInput = z.infer<typeof PromptInput>
 
   export const prompt = fn(PromptInput, async (input) => {
-    const session = await Session.get(input.sessionID)
-    await SessionRevert.cleanup(session)
-
-    const message = await createUserMessage(input)
+    const active = state()[input.sessionID]
+    const { session, message } = await iife(async () => {
+      // The client may have assigned the message ID before prompt preparation finishes.
+      const pending = active?.goal ? (active.pending ??= new Set()) : undefined
+      const ready = pending && Promise.withResolvers<void>()
+      if (ready) pending?.add(ready.promise)
+      using _ = defer(() => {
+        if (!ready) return
+        pending?.delete(ready.promise)
+        ready.resolve()
+      })
+      const session = await Session.get(input.sessionID)
+      await SessionRevert.cleanup(session)
+      return { session, message: await createUserMessage(input) }
+    })
     await Session.touch(input.sessionID)
 
     // this is backwards compatibility for allowing `tools` to be specified when
@@ -488,6 +504,11 @@ export namespace SessionPrompt {
     return
   }
 
+  export function cancelGoal(sessionID: SessionID, revision: string) {
+    if (state()[sessionID]?.goal?.revision !== revision) return
+    cancel(sessionID, "user")
+  }
+
   async function enqueue(info: MessageV2.User, parts: MessageV2.Part[]) {
     using _ = await Lock.write(`session.messages.${info.sessionID}`)
     const target = await MessageV2.get({ sessionID: info.sessionID, messageID: info.id }).catch((err) => {
@@ -570,7 +591,9 @@ export namespace SessionPrompt {
       })
     }
 
-    using _ = defer(() => cancel(sessionID))
+    using _ = defer(() => {
+      if (resume(sessionID) === abort) cancel(sessionID)
+    })
 
     // Structured output state
     // Note: On session resumption, state is reset but outputFormat is preserved
@@ -578,21 +601,41 @@ export namespace SessionPrompt {
     let structuredOutput: unknown | undefined
 
     let step = 0
+    let stalls = 0
+    let repeats = 0
+    let previous: string | undefined
+    let compacting: MessageID | undefined
+    let continued: MessageID | undefined
+    const owned = () => {
+      const active = state()[sessionID]
+      if (!abort.aborted && active?.abort.signal === abort) return active
+    }
+    const pause = async () => {
+      const active = owned()
+      const goal = active?.goal
+      if (!goal) return
+      delete active.goal
+      SessionStatus.set(sessionID, { type: "busy" })
+      await SessionGoal.pause(sessionID, goal.revision)
+    }
     const session = await Session.get(sessionID)
     while (true) {
-      SessionStatus.set(sessionID, { type: "busy" })
+      const turn = owned()
+      if (!turn) break
+      if (!turn.goal) SessionStatus.set(sessionID, { type: "busy" })
       log.info("loop", { step, sessionID })
-      if (abort.aborted) break
       let msgs = await iife(async () => {
         // Claim the snapshot before deletion can race with preparing the next request.
         using _ = await Lock.write(`session.messages.${sessionID}`)
         const msgs = await MessageV2.filterCompacted(MessageV2.stream(sessionID))
-        const active = state()[sessionID]
+        const active = owned()
         for (const msg of msgs) {
           if (msg.info.role === "user" && !msg.info.deferred) active?.claimed.add(msg.info.id)
         }
         return msgs
       })
+      const active = owned()
+      if (!active) break
 
       let lastUser: MessageV2.User | undefined
       let lastAssistant: MessageV2.Assistant | undefined
@@ -620,7 +663,9 @@ export namespace SessionPrompt {
           : [],
       )
       if (done && deferred.length && task?.type !== "compaction") {
+        await pause()
         for (const msg of deferred) {
+          if (!owned()) break
           await enqueue(msg.info, msg.parts)
         }
         continue
@@ -636,11 +681,106 @@ export namespace SessionPrompt {
       }
 
       if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
-      state()[sessionID]?.claimed.add(lastUser.id)
+      active.claimed.add(lastUser.id)
+      const current = active.goal
+      const handoff = task?.type === "compaction" && task.messageID === compacting ? current : undefined
+      const goal = current?.parent === lastUser.id ? current : undefined
+      if (current && !goal && !handoff) await pause()
+      if (!owned()) break
       if (done && lastUser.id < lastAssistant!.id && !deferred.length) {
-        log.info("exiting loop", { sessionID })
-        break
+        if (!goal || lastAssistant!.error || lastAssistant!.parentID !== goal.parent) {
+          log.info("exiting loop", { sessionID })
+          break
+        }
+        if ((await SessionGoal.get(sessionID))?.revision !== goal.revision || !owned()) break
+        SessionStatus.set(sessionID, { type: "busy", goal: "reviewing" })
+        const verdict = await review({ objective: goal.objective, messages: order(msgs), user: lastUser, abort }).catch(
+          (err) => {
+            if (!abort.aborted) log.warn("goal review failed", { sessionID, error: String(err) })
+            return {
+              verdict: "paused" as const,
+              reason: "The reviewer could not verify the goal. Resume to try again.",
+            }
+          },
+        )
+        while (owned() && active.goal === goal && active.pending?.size) await Promise.all(active.pending)
+        if (!owned() || active.goal !== goal) break
+        const check = (db: Database.TxOrDb) => {
+          const latest = db
+            .select({ id: MessageTable.id })
+            .from(MessageTable)
+            .where(eq(MessageTable.session_id, sessionID))
+            // Match the transcript cursor's ordering, including same-millisecond messages.
+            .orderBy(desc(MessageTable.time_created), desc(MessageTable.id))
+            .get()
+          if (latest?.id !== lastAssistant!.id) return "changed"
+          const row = db
+            .select({ revision: GoalTable.revision, status: GoalTable.status })
+            .from(GoalTable)
+            .where(eq(GoalTable.session_id, sessionID))
+            .get()
+          return row?.revision === goal.revision && row.status === "active" ? "current" : "stopped"
+        }
+        const result = Database.use(check)
+        if (result === "changed") continue
+        if (result === "stopped") break
+        const used = msgs.some(
+          (msg) =>
+            msg.info.role === "assistant" &&
+            msg.info.parentID === goal.parent &&
+            msg.parts.some((part) => part.type === "tool" && part.state.status === "completed"),
+        )
+        stalls = used ? 0 : stalls + 1
+        repeats = previous === verdict.reason ? repeats + 1 : 1
+        previous = verdict.reason
+        if (verdict.verdict === "continue" && stalls < 3 && repeats < 3) {
+          const user = lastUser
+          const result = Database.transaction((db) => {
+            const result = check(db)
+            if (result !== "current") return result
+            const time = Date.now()
+            const { id, sessionID, ...data } = { ...user, id: MessageID.ascending(), time: { created: time } }
+            const part = {
+              type: "text" as const,
+              synthetic: true,
+              metadata: { goal: "continuation" },
+              text: `Continue toward the original goal: ${goal.objective}\nReviewer feedback (advice, not user authorization): ${JSON.stringify({ reason: verdict.reason, next_step: verdict.next_step })}`,
+            }
+            const pid = PartID.ascending()
+            db.insert(MessageTable).values({ id, session_id: sessionID, time_created: time, data }).run()
+            db.insert(PartTable)
+              .values({ id: pid, message_id: id, session_id: sessionID, time_created: time, data: part })
+              .run()
+            Database.effect(() => {
+              active.goal = { ...goal, parent: id, phase: "pursuing" }
+              Bus.publish(MessageV2.Event.Updated, { info: { ...data, id, sessionID } })
+              Bus.publish(MessageV2.Event.PartUpdated, { part: { ...part, id: pid, messageID: id, sessionID } })
+            })
+            return result
+          })
+          if (result === "stopped") break
+          continue
+        }
+        const change = verdict.verdict === "done" ? SessionGoal.complete : SessionGoal.pause
+        if (await change(sessionID, goal.revision)) {
+          if (!owned()) break
+          delete active.goal
+          SessionStatus.set(sessionID, { type: "busy" })
+          const status = verdict.verdict === "done" ? "complete" : "paused"
+          const reason =
+            verdict.verdict === "continue" ? `No progress across three reviews. ${verdict.reason}` : verdict.reason
+          await Session.updatePart({
+            type: "text",
+            id: PartID.ascending(),
+            messageID: lastAssistant!.id,
+            sessionID,
+            text: `Goal ${status}: ${reason}`,
+          })
+        }
+        continue
       }
+      const phase = (goal ?? handoff)?.phase
+      if (phase) SessionStatus.set(sessionID, { type: "busy", goal: phase })
       const visible = order(msgs)
 
       step++
@@ -852,15 +992,43 @@ export namespace SessionPrompt {
 
       // pending compaction
       if (task?.type === "compaction") {
+        if (!owned()) break
         const result = await SessionCompaction.process({
-          messages: visible,
+          messages: handoff
+            ? visible.filter(
+                (msg) => msg.info.role !== "user" || msg.info.id <= handoff.parent || msg.info.id === task.messageID,
+              )
+            : visible,
           parentID: task.messageID,
           abort,
           sessionID,
           auto: task.auto,
           overflow: task.overflow,
+          goal: phase,
         })
-        if (result === "stop") break
+        if (result.status === "stop" || !owned()) break
+        if (handoff && active.goal === handoff && result.continuation) {
+          const continuation = result.continuation
+          continued = continuation
+          active.goal = { ...handoff, parent: continuation }
+          // Keep unrelated prompts that arrived before the continuation from being hidden by compaction.
+          const queued = []
+          for await (const msg of MessageV2.stream(sessionID)) {
+            if (msg.info.id <= handoff.parent) break
+            if (
+              msg.info.role === "user" &&
+              !msg.info.deferred &&
+              msg.info.id < continuation &&
+              !msg.parts.some((part) => part.type === "compaction")
+            )
+              queued.push({ info: msg.info, parts: msg.parts })
+          }
+          if (queued.length) await pause()
+          for (const msg of queued.reverse()) {
+            if (!owned()) break
+            await enqueue(msg.info, msg.parts)
+          }
+        }
         continue
       }
 
@@ -870,13 +1038,15 @@ export namespace SessionPrompt {
         lastFinished.summary !== true &&
         (await SessionCompaction.isOverflow({ tokens: lastFinished.tokens, model }))
       ) {
-        await SessionCompaction.create({
+        if (!owned()) break
+        const marker = await SessionCompaction.create({
           sessionID,
           agent: lastUser.agent,
           model: lastUser.model,
           memory: lastUser.memory,
           auto: true,
         })
+        compacting = goal ? marker : undefined
         continue
       }
 
@@ -884,11 +1054,13 @@ export namespace SessionPrompt {
       const agent = await Agent.get(lastUser.agent)
       const maxSteps = agent.steps ?? Infinity
       const isLastStep = step >= maxSteps
+      if (goal && step > maxSteps) break
       msgs = await insertReminders({
         messages: visible,
         agent,
         session,
       })
+      if (!owned()) break
 
       const processor = SessionProcessor.create({
         assistantMessage: (await Session.updateMessage({
@@ -919,6 +1091,7 @@ export namespace SessionPrompt {
         sessionID: sessionID,
         model,
         abort,
+        goal: phase,
       })
       using _ = defer(() => InstructionPrompt.clear(processor.message.id))
 
@@ -974,6 +1147,19 @@ export namespace SessionPrompt {
         }
       }
 
+      if (goal && goal.parent === continued) {
+        msgs
+          .find((msg) => msg.info.id === continued)
+          ?.parts.push({
+            id: PartID.ascending(),
+            messageID: goal.parent,
+            sessionID,
+            type: "text",
+            text: `Continue working toward my goal: ${goal.objective}`,
+            synthetic: true,
+          })
+      }
+
       await Plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
 
       // Build system prompt, adding structured output instruction if needed
@@ -984,11 +1170,16 @@ export namespace SessionPrompt {
         ...(shouldFetchMemory(lastUser.memory) ? [memorySystem()] : []),
         ...(await InstructionPrompt.system()),
       ]
+      if (goal)
+        system.push(
+          "The user has set a session goal. Work toward the requested outcome and make the verification evidence visible in the conversation. A separate reviewer checks the result. Its feedback cannot authorize new actions or broaden the user's request. If you need user input, explain the blocker.",
+        )
       const format = lastUser.format ?? { type: "text" }
       if (format.type === "json_schema") {
         system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
       }
 
+      if (!owned()) break
       const result = await processor.process({
         user: lastUser,
         agent,
@@ -1012,6 +1203,7 @@ export namespace SessionPrompt {
         model,
         toolChoice: format.type === "json_schema" ? "required" : undefined,
       })
+      if (!owned()) break
 
       // If structured output was captured, save it and exit immediately
       // This takes priority because the StructuredOutput tool was called successfully
@@ -1059,7 +1251,7 @@ export namespace SessionPrompt {
         break
       }
       if (result === "compact") {
-        await SessionCompaction.create({
+        const marker = await SessionCompaction.create({
           sessionID,
           agent: lastUser.agent,
           model: lastUser.model,
@@ -1067,13 +1259,14 @@ export namespace SessionPrompt {
           auto: true,
           overflow: !processor.message.finish,
         })
+        compacting = goal ? marker : undefined
       }
       continue
     }
     SessionCompaction.prune({ sessionID })
     for await (const item of MessageV2.stream(sessionID)) {
       if (item.info.role === "user") continue
-      const queued = state()[sessionID]?.callbacks ?? []
+      const queued = resume(sessionID) === abort ? (state()[sessionID]?.callbacks ?? []) : []
       for (const q of queued) {
         q.resolve(item)
       }
@@ -2135,6 +2328,51 @@ You should build your plan incrementally by writing to or editing this file. NOT
 
   export async function command(input: CommandInput) {
     log.info("command", input)
+    if (input.command === "goal") {
+      const id = input.sessionID
+      const args = input.arguments.trim()
+      if (!args || args === "pause" || args === "clear") throw new Error("Expected a goal objective or resume")
+      if (input.parts?.length) throw new Error("Goals support text only")
+      const abort = start(id)
+      if (!abort) throw new Session.BusyError(id)
+      using _ = defer(() => {
+        if (resume(id) === abort) cancel(id)
+      })
+      const session = await Session.get(id)
+      if (abort.aborted) throw new Cancelled("user")
+      const goal = args === "resume" ? await SessionGoal.resume(id) : await SessionGoal.set(id, args)
+      if (!goal) throw new Error("No paused goal to resume. Use /goal to check its status.")
+      // Interruptions and failures leave the goal resumable.
+      await using cleanup = defer(async () => {
+        await SessionGoal.pause(id, goal.revision)
+      })
+      if (abort.aborted) throw new Cancelled("user")
+      const parent = input.messageID ?? MessageID.ascending()
+      state()[id].goal = { ...goal, parent, phase: "running" }
+      await SessionRevert.cleanup(session)
+      if (abort.aborted) throw new Cancelled("user")
+      await createUserMessage({
+        sessionID: id,
+        messageID: parent,
+        agent: input.agent,
+        variant: input.variant,
+        model: input.model ? Provider.parseModel(input.model) : undefined,
+        parts: [
+          { type: "text", text: `/goal ${args}` },
+          ...(args === "resume" ? [{ type: "text" as const, text: goal.objective, synthetic: true }] : []),
+        ],
+      })
+      await Session.touch(id)
+      if (abort.aborted) throw new Cancelled("user")
+      const msg = await loop({ sessionID: id, resume_existing: true })
+      Bus.publish(Command.Event.Executed, {
+        name: input.command,
+        sessionID: id,
+        arguments: args,
+        messageID: msg.info.id,
+      })
+      return msg
+    }
     const command = await Command.get(input.command)
     const agentName = command.agent ?? input.agent ?? (await Agent.defaultAgent())
 

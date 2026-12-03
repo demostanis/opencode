@@ -19,6 +19,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { Locale } from "@/util/locale"
 import type { PromptInfo } from "./history"
 import { useFrecency } from "./frecency"
+import * as Goal from "./goal"
 
 function removeLineRange(input: string) {
   const hashIndex = input.lastIndexOf("#")
@@ -92,6 +93,7 @@ export function Autocomplete(props: {
   const [store, setStore] = createStore({
     index: 0,
     selected: 0,
+    navigated: false,
     visible: false as AutocompleteRef["visible"],
     input: "keyboard" as "keyboard" | "mouse",
   })
@@ -408,6 +410,7 @@ export function Autocomplete(props: {
 
     for (const serverCommand of sync.data.command) {
       if (serverCommand.source === "skill") continue
+      if (serverCommand.name === Goal.name) continue
       const label = serverCommand.source === "mcp" ? ":mcp" : ""
       results.push({
         display: "/" + serverCommand.name + label,
@@ -432,7 +435,20 @@ export function Autocomplete(props: {
     }))
   })
 
-  const options = createMemo((prev: AutocompleteOption[] | undefined) => {
+  const options = createMemo((prev: AutocompleteOption[] | undefined): AutocompleteOption[] => {
+    if (store.visible === "/") {
+      const actions = Goal.complete(props.value)
+      if (actions.length) {
+        return actions.map((action) => ({
+          display: `/goal ${action.value}`,
+          description: action.description,
+          onSelect: () => {
+            props.input().setText(`/goal ${action.value} `)
+            props.input().gotoBufferEnd()
+          },
+        }))
+      }
+    }
     const filesValue = files()
     const agentsValue = agents()
     const commandsValue = commands()
@@ -539,7 +555,7 @@ export function Autocomplete(props: {
 
   function hide(clear = true) {
     const text = props.input().plainText
-    if (clear && store.visible === "/" && !text.endsWith(" ") && text.startsWith("/")) {
+    if (clear && store.visible === "/" && !text.endsWith(" ") && text.startsWith("/") && !Goal.parse(text)) {
       const cursor = props.input().logicalCursor
       props.input().deleteRange(0, 0, cursor.row, cursor.col)
       // Sync the prompt store immediately since onContentChange is async
@@ -557,6 +573,14 @@ export function Autocomplete(props: {
         return store.visible
       },
       onInput(value) {
+        setStore("navigated", false)
+        if (Goal.complete(value).length && props.input().cursorOffset === Bun.stringWidth(value)) {
+          if (!store.visible) show("/")
+          if (store.visible === "/") {
+            setStore("index", 0)
+            return
+          }
+        }
         if (store.visible) {
           if (
             // Typed text before the trigger
@@ -570,6 +594,7 @@ export function Autocomplete(props: {
           }
           return
         }
+        if (Goal.parse(value)) return
 
         // Check if autocomplete should reopen (e.g., after backspace deleted a space)
         const offset = props.input().cursorOffset
@@ -615,12 +640,14 @@ export function Autocomplete(props: {
           const isNavDown = name === "down" || (ctrlOnly && name === "n")
 
           if (isNavUp) {
+            setStore("navigated", true)
             setStore("input", "keyboard")
             move(-1)
             e.preventDefault()
             return
           }
           if (isNavDown) {
+            setStore("navigated", true)
             setStore("input", "keyboard")
             move(1)
             e.preventDefault()
@@ -632,6 +659,15 @@ export function Autocomplete(props: {
             return
           }
           if (name === "return") {
+            if (store.visible === "/" && Goal.parse(props.input().plainText)) {
+              if (store.navigated && Goal.complete(props.input().plainText).length) {
+                select()
+                e.preventDefault()
+                return
+              }
+              hide(false)
+              return
+            }
             select()
             e.preventDefault()
             return
@@ -648,6 +684,7 @@ export function Autocomplete(props: {
           }
         }
         if (!store.visible) {
+          if (Goal.parse(props.input().plainText)) return
           if (e.name === "@") {
             const cursorOffset = props.input().cursorOffset
             const charBeforeCursor =

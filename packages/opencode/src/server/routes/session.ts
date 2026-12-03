@@ -22,8 +22,10 @@ import { lazy } from "../../util/lazy"
 import { Collaboration } from "@/tool/collaboration"
 import { Btw } from "@/session/btw"
 import { SessionSearch } from "@/session/search"
+import { SessionGoal } from "@/session/goal"
 
 const log = Log.create({ service: "server" })
+const goal = z.object({ objective: z.string(), status: z.enum(["active", "paused", "complete"]), revision: z.string() })
 
 export const SessionRoutes = lazy(() =>
   new Hono()
@@ -405,6 +407,75 @@ export const SessionRoutes = lazy(() =>
         const body = c.req.valid("json")
         const result = await Session.fork({ ...body, sessionID })
         return c.json(result)
+      },
+    )
+    .get(
+      "/:sessionID/goal",
+      describeRoute({
+        summary: "Get session goal",
+        operationId: "session.goal",
+        responses: {
+          200: {
+            description: "Current goal, or null if none is set",
+            content: { "application/json": { schema: resolver(goal.nullable()) } },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        const id = c.req.valid("param").sessionID
+        await Session.get(id)
+        return c.json((await SessionGoal.get(id)) ?? null)
+      },
+    )
+    .post(
+      "/:sessionID/goal/pause",
+      describeRoute({
+        summary: "Pause session goal",
+        operationId: "session.pauseGoal",
+        responses: {
+          200: {
+            description: "Whether the active goal was paused",
+            content: { "application/json": { schema: resolver(z.boolean()) } },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        const id = c.req.valid("param").sessionID
+        await Session.get(id)
+        const goal = await SessionGoal.get(id)
+        if (goal?.status !== "active") return c.json(false)
+        const paused = await SessionGoal.pause(id, goal.revision)
+        if (!paused) return c.json(false)
+        SessionPrompt.cancelGoal(id, goal.revision)
+        return c.json(true)
+      },
+    )
+    .delete(
+      "/:sessionID/goal",
+      describeRoute({
+        summary: "Clear session goal",
+        operationId: "session.clearGoal",
+        responses: {
+          200: {
+            description: "Whether a goal was cleared",
+            content: { "application/json": { schema: resolver(z.boolean()) } },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        const id = c.req.valid("param").sessionID
+        await Session.get(id)
+        const goal = await SessionGoal.get(id)
+        if (!goal) return c.json(false)
+        const cleared = await SessionGoal.clear(id, goal.revision)
+        if (cleared && goal.status === "active") SessionPrompt.cancelGoal(id, goal.revision)
+        return c.json(cleared)
       },
     )
     .post(

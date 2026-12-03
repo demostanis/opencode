@@ -36,6 +36,10 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
   const { navigate } = useRoute()
   const { theme } = useTheme()
   const session = createMemo(() => sync.session.get(props.sessionID))
+  const goal = createMemo(() => {
+    const status = sync.data.session_status[props.sessionID]
+    return status?.type === "busy" || status?.type === "retry" ? status.goal : undefined
+  })
   const diff = createMemo(() => sync.data.session_diff[props.sessionID] ?? [])
   const todo = createMemo(() => sync.data.todo[props.sessionID] ?? [])
   const messages = createMemo(() => sync.data.message[props.sessionID] ?? [])
@@ -206,6 +210,23 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
                   <text fg={theme.textMuted}>{cost()} spent</text>
                 </box>
               </>
+            )}
+          </Show>
+
+          <Show when={goal()}>
+            {(phase) => (
+              <box>
+                <text fg={theme.text}>
+                  <b>Goal</b>
+                </text>
+                <text fg={theme.textMuted}>
+                  {
+                    { running: "Running goal...", pursuing: "Pursuing goal...", reviewing: "Reviewing goal..." }[
+                      phase()
+                    ]
+                  }
+                </text>
+              </box>
             )}
           </Show>
 

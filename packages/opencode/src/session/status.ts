@@ -7,6 +7,9 @@ import { Active } from "./active"
 import { Log } from "@/util/log"
 
 export namespace SessionStatus {
+  export const WorkerPhase = z.enum(["running", "pursuing"])
+  export type WorkerPhase = z.infer<typeof WorkerPhase>
+
   export const Info = z
     .union([
       z.object({
@@ -17,9 +20,11 @@ export namespace SessionStatus {
         attempt: z.number(),
         message: z.string(),
         next: z.number(),
+        goal: WorkerPhase.optional(),
       }),
       z.object({
         type: z.literal("busy"),
+        goal: z.enum([...WorkerPhase.options, "reviewing"]).optional(),
       }),
     ])
     .meta({
@@ -62,6 +67,8 @@ export namespace SessionStatus {
   }
 
   export function set(sessionID: SessionID, status: Info) {
+    if (status.type === "idle") delete state()[sessionID]
+    else state()[sessionID] = status
     Active.set(sessionID, status.type !== "idle")?.catch((err) =>
       Log.Default.warn("failed to update synced session activity", { sessionID, error: String(err) }),
     )
@@ -74,9 +81,6 @@ export namespace SessionStatus {
       Bus.publish(Event.Idle, {
         sessionID,
       })
-      delete state()[sessionID]
-      return
     }
-    state()[sessionID] = status
   }
 }

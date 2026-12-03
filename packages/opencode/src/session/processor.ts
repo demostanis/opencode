@@ -33,6 +33,7 @@ export namespace SessionProcessor {
     sessionID: SessionID
     model: Provider.Model
     abort: AbortSignal
+    goal?: SessionStatus.WorkerPhase
   }) {
     const toolcalls: Record<string, MessageV2.ToolPart> = {}
     let snapshot: string | undefined
@@ -40,6 +41,9 @@ export namespace SessionProcessor {
     let attempt = 0
     let emptyResponseRetries = 0
     let needsCompaction = false
+    const status = (status: SessionStatus.Info) => {
+      if (!input.abort.aborted) SessionStatus.set(input.sessionID, status)
+    }
 
     const result = {
       get message() {
@@ -102,6 +106,8 @@ export namespace SessionProcessor {
           }
 
           try {
+            input.abort.throwIfAborted()
+            status(input.goal ? { type: "busy", goal: input.goal } : { type: "busy" })
             let hasTextOutput = false
             let hasToolCall = false
             let native = false
@@ -122,7 +128,6 @@ export namespace SessionProcessor {
                   break
                 }
                 case "start":
-                  SessionStatus.set(input.sessionID, { type: "busy" })
                   break
 
                 case "reasoning-start":
@@ -508,8 +513,9 @@ export namespace SessionProcessor {
                 })
                 input.assistantMessage.finish = undefined
                 await Session.updateMessage(input.assistantMessage)
-                SessionStatus.set(input.sessionID, {
+                status({
                   type: "retry",
+                  ...(input.goal && { goal: input.goal }),
                   attempt: emptyResponseRetries,
                   message: "Provider returned an empty response",
                   next: Date.now() + delay,
@@ -531,7 +537,7 @@ export namespace SessionProcessor {
                   sessionID: input.assistantMessage.sessionID,
                   error: input.assistantMessage.error,
                 })
-                SessionStatus.set(input.sessionID, { type: "idle" })
+                status({ type: "idle" })
               }
             }
           } catch (e: any) {
@@ -553,8 +559,9 @@ export namespace SessionProcessor {
                 await reset()
                 attempt++
                 const delay = SessionRetry.delay(attempt, error.name === "APIError" ? error : undefined)
-                SessionStatus.set(input.sessionID, {
+                status({
                   type: "retry",
+                  ...(input.goal && { goal: input.goal }),
                   attempt,
                   message: retry,
                   next: Date.now() + delay,
@@ -569,7 +576,7 @@ export namespace SessionProcessor {
                 sessionID: input.assistantMessage.sessionID,
                 error: input.assistantMessage.error,
               })
-              SessionStatus.set(input.sessionID, { type: "idle" })
+              status({ type: "idle" })
             }
           } finally {
             naming.abort()

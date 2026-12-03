@@ -54,6 +54,7 @@ import { DialogBtw } from "../dialog-btw"
 import { DialogPrompt } from "../../ui/dialog-prompt"
 import { useVoice } from "../../context/voice"
 import { voice } from "./voice"
+import * as Goal from "./goal"
 
 export type PromptProps = {
   sessionID?: string
@@ -713,6 +714,24 @@ export function Prompt(props: PromptProps) {
 
   command.register(() => [
     {
+      title: "Session goal",
+      description: "Set an objective, show status, or pause, resume, or clear the goal",
+      value: "prompt.goal",
+      category: "Prompt",
+      enabled: !props.disabled,
+      slash: {
+        name: Goal.name,
+        complete: () => {
+          input.setText("/goal ")
+          input.gotoBufferEnd()
+        },
+      },
+      onSelect: () => {
+        dialog.clear()
+        void goalControl("status")
+      },
+    },
+    {
       title: "Ask a side question",
       description: "Ask about this conversation without interrupting or saving to history",
       value: "prompt.btw",
@@ -813,11 +832,61 @@ export function Prompt(props: PromptProps) {
     return text
   }
 
+  function goalError(action: string, err: unknown) {
+    const detail = Goal.error(err)
+    toast.show({
+      variant: "error",
+      message: `Could not ${action}${detail ? `: ${detail}` : ". No error details were returned."}`,
+    })
+  }
+
+  async function goalControl(action: "status" | "pause" | "clear") {
+    const sessionID = props.sessionID
+    if (!sessionID) {
+      toast.show({ variant: "info", message: "No session goal. Use /goal <objective> to start one." })
+      return
+    }
+    const session = sdk.client.session
+    const opts = { throwOnError: true } as const
+    if (action === "status") {
+      await session.goal({ sessionID }, opts).then(
+        ({ data }) => void DialogAlert.show(dialog, "Session goal", Goal.status(data)),
+        (err: unknown) => goalError("read goal status", err),
+      )
+      return
+    }
+    await (action === "pause" ? session.pauseGoal({ sessionID }, opts) : session.clearGoal({ sessionID }, opts)).then(
+      ({ data }) => toast.show(Goal.feedback(action, data)),
+      (err: unknown) => goalError(`${action} goal`, err),
+    )
+  }
+
   async function submit(opts?: { deferred?: boolean }) {
     if (props.disabled) return
-    if (autocomplete?.visible) return
     if (!store.prompt.input) return
     const trimmed = store.prompt.input.trim()
+    const goal = store.mode === "normal" && Goal.parse(trimmed) ? Goal.parse(expanded()) : undefined
+    if (autocomplete?.visible && !(goal && autocomplete.visible === "/")) return
+    if (goal) {
+      if (store.prompt.parts.some((part) => part.type !== "text")) {
+        toast.show({ variant: "warning", message: "Goals support text only. Remove attachments first." })
+        return
+      }
+      if (goal.action === "status" || goal.action === "pause" || goal.action === "clear") {
+        clear(true)
+        await goalControl(goal.action)
+        return
+      }
+      if (goal.action === "resume" && !props.sessionID) {
+        clear(true)
+        toast.show({ variant: "info", message: "No session goal to resume. Use /goal <objective> to start one." })
+        return
+      }
+      if (status().type !== "idle") {
+        toast.show({ variant: "warning", message: `Wait for the session to finish before you ${goal.action} a goal.` })
+        return
+      }
+    }
     if (store.mode === "normal" && /^\/btw(?:\s|$)/.test(trimmed)) {
       if (store.prompt.parts.some((part) => part.type !== "text")) {
         toast.show({ variant: "warning", message: "Side questions support text only. Remove attachments first." })
@@ -832,7 +901,7 @@ export function Prompt(props: PromptProps) {
       exit()
       return
     }
-    if (/^\/[^\s]+$/.test(trimmed) && command.triggerSlash(trimmed.slice(1))) {
+    if (store.mode === "normal" && /^\/[^\s]+$/.test(trimmed) && command.triggerSlash(trimmed.slice(1))) {
       clear(false)
       props.onSubmit?.()
       return
@@ -875,7 +944,22 @@ export function Prompt(props: PromptProps) {
     const currentMode = store.mode
     const variant = selectedVariant()
 
-    if (store.mode === "shell") {
+    if (goal) {
+      void sdk.client.session
+        .command(
+          {
+            sessionID,
+            command: Goal.name,
+            arguments: goal.args,
+            agent,
+            model: `${model.providerID}/${model.modelID}`,
+            messageID,
+            variant,
+          },
+          { throwOnError: true },
+        )
+        .catch((err: unknown) => goalError(`${goal.action} goal`, err))
+    } else if (store.mode === "shell") {
       sdk.client.session.shell({
         sessionID,
         agent,

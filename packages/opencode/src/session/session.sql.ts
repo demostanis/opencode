@@ -95,6 +95,17 @@ export const SyncStateTable = sqliteTable("session_sync_state", {
   exported: integer().notNull().default(0),
 })
 
+export const GoalTable = sqliteTable("session_goal", {
+  session_id: text()
+    .$type<SessionID>()
+    .notNull()
+    .primaryKey()
+    .references(() => SessionTable.id, { onDelete: "cascade" }),
+  objective: text().notNull(),
+  status: text({ enum: ["active", "paused", "complete"] }).notNull(),
+  revision: text().notNull(),
+})
+
 export const TodoTable = sqliteTable(
   "todo",
   {
