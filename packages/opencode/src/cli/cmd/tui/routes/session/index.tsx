@@ -44,6 +44,7 @@ import type {
 } from "@opencode-ai/sdk/v2"
 import { useLocal } from "@tui/context/local"
 import { Locale } from "@/util/locale"
+import { useCost } from "./cost"
 import type { Tool } from "@/tool/tool"
 import type { ReadTool } from "@/tool/read"
 import type { WriteTool } from "@/tool/write"
@@ -255,6 +256,7 @@ export function Session() {
 
   const toast = useToast()
   const sdk = useSDK()
+  const cost = useCost(() => route.sessionID)
 
   // Handle initial prompt from fork
   createEffect(() => {
@@ -1161,7 +1163,7 @@ export function Session() {
         <box flexGrow={1} paddingBottom={1} paddingTop={1} paddingLeft={2} paddingRight={2} gap={1}>
           <Show when={session()}>
             <Show when={showHeader() && (!sidebarVisible() || !wide())}>
-              <Header />
+              <Header cost={cost()} />
             </Show>
             <scrollbox
               ref={(r) => (scroll = r)}
@@ -1316,7 +1318,7 @@ export function Session() {
         <Show when={sidebarVisible()}>
           <Switch>
             <Match when={wide()}>
-              <Sidebar sessionID={route.sessionID} />
+              <Sidebar sessionID={route.sessionID} cost={cost()} />
             </Match>
             <Match when={!wide()}>
               <box
@@ -1328,7 +1330,7 @@ export function Session() {
                 alignItems="flex-end"
                 backgroundColor={RGBA.fromInts(0, 0, 0, 70)}
               >
-                <Sidebar sessionID={route.sessionID} />
+                <Sidebar sessionID={route.sessionID} cost={cost()} />
               </box>
             </Match>
           </Switch>

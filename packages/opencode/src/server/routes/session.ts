@@ -180,6 +180,20 @@ export const SessionRoutes = lazy(() =>
       },
     )
     .get(
+      "/:sessionID/cost",
+      describeRoute({
+        summary: "Get recorded session cost",
+        description: "Sum the estimated USD cost of all stored assistant messages in this session.",
+        operationId: "session.cost",
+        responses: {
+          200: { description: "Session cost in USD", content: { "application/json": { schema: resolver(z.number()) } } },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => c.json(await Session.cost(c.req.valid("param").sessionID)),
+    )
+    .get(
       "/:sessionID/children",
       describeRoute({
         summary: "Get session children",

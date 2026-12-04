@@ -16,7 +16,7 @@ import { useSDK } from "@tui/context/sdk"
 import { poll } from "./syncthing"
 import { describe, watch } from "./scheduler"
 
-export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
+export function Sidebar(props: { sessionID: string; cost: string; overlay?: boolean }) {
   const sync = useSync()
   const sdk = useSDK()
   const [syncthing, setSyncthing] = createSignal<SyncthingStatus>()
@@ -116,14 +116,6 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
       ).length,
   )
 
-  const cost = createMemo(() => {
-    const total = messages().reduce((sum, x) => sum + (x.role === "assistant" ? x.cost : 0), 0)
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "USD",
-    }).format(total)
-  })
-
   const context = createMemo(() => {
     const last = messages().findLast((x) => x.role === "assistant" && x.tokens.output > 0) as AssistantMessage
     if (!last) return
@@ -207,7 +199,7 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
                   </text>
                   <text fg={theme.textMuted}>{context()?.tokens ?? 0} tokens</text>
                   <text fg={theme.textMuted}>{context()?.percentage ?? 0}% used</text>
-                  <text fg={theme.textMuted}>{cost()} spent</text>
+                  <text fg={theme.textMuted}>{props.cost} spent</text>
                 </box>
               </>
             )}

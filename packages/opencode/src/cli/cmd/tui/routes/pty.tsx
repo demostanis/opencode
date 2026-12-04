@@ -5,6 +5,7 @@ import { useTheme } from "@tui/context/theme"
 import { useSDK } from "@tui/context/sdk"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { Sidebar } from "./session/sidebar"
+import { useCost } from "./session/cost"
 import { useKV } from "../context/kv"
 import { ScrollBoxRenderable, TextAttributes, RGBA } from "@opentui/core"
 import { createVirtual, type StyledLine } from "./pty-terminal"
@@ -81,6 +82,8 @@ export function PtyView() {
   })
 
   const ptyOutput = createMemo(() => sync.data.ptyOutput[route.ptyID])
+  const session = () => pty()?.parentSessionID || route.sessionID
+  const cost = useCost(session)
 
   const [lines, setLines] = createSignal<StyledLine[]>([])
   const [termReady, setTermReady] = createSignal(false)
@@ -366,7 +369,7 @@ export function PtyView() {
         </Show>
       </box>
       <Show when={sidebarVisible()}>
-        <Sidebar sessionID={pty()?.parentSessionID || route.sessionID || ""} />
+        <Sidebar sessionID={session() || ""} cost={cost()} />
       </Show>
     </box>
   )

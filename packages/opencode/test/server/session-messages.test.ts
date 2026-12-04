@@ -39,6 +39,56 @@ async function fill(sessionID: SessionID, count: number, time = (i: number) => D
 }
 
 describe("session messages endpoint", () => {
+  test("session cost includes assistant messages outside the loaded page", async () => {
+    await Instance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await Session.create({})
+        const child = await Session.create({ parentID: session.id })
+        const app = Server.Default()
+        const cost = async () => {
+          const res = await app.request(`/session/${session.id}/cost`)
+          expect(res.status).toBe(200)
+          return res.json()
+        }
+        try {
+          expect(await cost()).toBe(0)
+          const [parentID] = await fill(session.id, 1)
+          const msg: MessageV2.Assistant = {
+            id: MessageID.ascending(),
+            sessionID: session.id,
+            role: "assistant",
+            parentID,
+            time: { created: 1 },
+            modelID: ModelID.make("test"),
+            providerID: ProviderID.make("test"),
+            mode: "test",
+            agent: "test",
+            path: { cwd: root, root },
+            cost: 15,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }
+          await Session.updateMessage(msg)
+          await fill(session.id, 100)
+          await Session.updateMessage({ ...msg, id: MessageID.ascending(), sessionID: child.id, cost: 99 })
+          const latest = { ...msg, id: MessageID.ascending(), time: { created: Date.now() + 200 }, cost: 0.25 }
+          await Session.updateMessage(latest)
+          const page = await app.request(`/session/${session.id}/message?limit=100`)
+          const messages = (await page.json()) as MessageV2.WithParts[]
+          expect(messages).toHaveLength(100)
+          expect(messages.some((item) => item.info.id === msg.id)).toBe(false)
+          expect(await cost()).toBe(15.25)
+          await Session.updateMessage({ ...latest, cost: 0.75 })
+          expect(await cost()).toBe(15.75)
+          await Session.removeMessage({ sessionID: session.id, messageID: msg.id })
+          expect(await cost()).toBe(0.75)
+        } finally {
+          await Session.remove(session.id)
+        }
+      },
+    })
+  })
+
   test("accepts an asynchronous deferred prompt", async () => {
     await Instance.provide({
       directory: root,

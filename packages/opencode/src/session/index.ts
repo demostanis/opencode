@@ -9,7 +9,7 @@ import { Config } from "../config/config"
 import { Flag } from "../flag/flag"
 import { Installation } from "../installation"
 
-import { Database, NotFoundError, eq, and, or, gte, isNull, desc, like, inArray, lt } from "../storage/db"
+import { Database, NotFoundError, eq, and, or, gte, isNull, desc, like, inArray, lt, sql } from "../storage/db"
 import type { SQL } from "../storage/db"
 import { SessionTable, MessageTable, PartTable } from "./session.sql"
 import { ProjectTable } from "../project/project.sql"
@@ -519,6 +519,17 @@ export namespace Session {
     } catch {
       return []
     }
+  })
+
+  export const cost = fn(SessionID.zod, async (id) => {
+    await get(id)
+    return Database.use((db) =>
+      db
+        .select({ cost: sql<number>`total(json_extract(${MessageTable.data}, '$.cost'))` })
+        .from(MessageTable)
+        .where(and(eq(MessageTable.session_id, id), sql`json_extract(${MessageTable.data}, '$.role') = 'assistant'`))
+        .get()!,
+    ).cost
   })
 
   export const messages = fn(
