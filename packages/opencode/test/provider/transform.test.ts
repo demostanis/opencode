@@ -2668,7 +2668,7 @@ describe("ProviderTransform.variants", () => {
       expect(Object.keys(variants[1])).toEqual(["medium", "max", "ultra"])
     })
 
-    test.each(["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"])(
+    test.each(["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.2-sol"])(
       "%s exposes high and max efforts with Ultra mode",
       (id) => {
         const model = createMockModel({

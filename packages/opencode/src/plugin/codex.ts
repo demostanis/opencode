@@ -30,6 +30,7 @@ export const CODEX_MODELS = new Set<string>([
   "gpt-5.6-terra",
   "gpt-6-astra",
   "gpt-6.2-astra",
+  "gpt-6.3-astra",
   "gpt-6.2-sol",
   "gpt-6-sol",
   "gpt-6.1-sol",
@@ -535,6 +536,14 @@ export async function CodexAuthPlugin(input: PluginInput): Promise<Hooks> {
         if (auth.type !== "oauth") return {}
 
         for (const entry of [
+          {
+            id: "gpt-6.3-astra",
+            name: "GPT-6.3 Astra",
+            input: 0,
+            output: 0,
+            date: "",
+            family: "gpt-astra",
+          },
           {
             id: "gpt-6.2-astra",
             name: "GPT-6.2 Astra",

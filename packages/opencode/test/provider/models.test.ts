@@ -97,6 +97,13 @@ test("includes abliteration without a remote catalog", async () => {
   expect(Object.keys(result.models)).toHaveLength(4)
 })
 
+test("includes GPT-6.3 Astra in the OpenAI catalog", async () => {
+  const catalog = await ModelsDev.get()
+  const model = catalog.openai.models["gpt-6.3-astra"]
+  expect(model).toMatchObject({ id: "gpt-6.3-astra", name: "GPT-6.3 Astra", reasoning: true })
+  expect(ModelsDev.Model.safeParse(model).success).toBe(true)
+})
+
 test.each([
   { id: "gpt-6.2-astra", input: 8, output: 40, read: 0.4, write: 10 },
   { id: "gpt-6.2-sol", input: 2, output: 10, read: 0.1, write: 2.5 },

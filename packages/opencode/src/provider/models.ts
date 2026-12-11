@@ -161,6 +161,12 @@ export namespace ModelsDev {
     if (result.openai) {
       for (const entry of [
         {
+          id: "gpt-6.3-astra",
+          name: "GPT-6.3 Astra",
+          date: "",
+          family: "gpt-astra",
+        },
+        {
           id: "gpt-6.2-astra",
           name: "GPT-6.2 Astra",
           input: 8,
@@ -214,12 +220,15 @@ export namespace ModelsDev {
           tool_call: true,
           modalities: { input: ["text", "image"], output: ["text"] },
           limit: { context: 1_050_000, input: 922_000, output: 128_000 },
-          cost: {
-            input: entry.input,
-            output: entry.output,
-            cache_read: entry.read ?? entry.input / 10,
-            cache_write: entry.input * 1.25,
-          },
+          cost:
+            entry.input === undefined
+              ? undefined
+              : {
+                  input: entry.input,
+                  output: entry.output,
+                  cache_read: entry.read ?? entry.input / 10,
+                  cache_write: entry.input * 1.25,
+                },
           options: {},
         }
       }
