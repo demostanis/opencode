@@ -295,7 +295,7 @@
     },
     "packages/opencode": {
       "name": "opencode",
-      "version": "3.0.43+demolinux",
+      "version": "3.0.44+demolinux",
       "bin": {
         "opencode": "./bin/opencode",
       },
